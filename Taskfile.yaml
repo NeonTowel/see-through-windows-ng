@@ -1,0 +1,33 @@
+version: '3'
+
+tasks:
+  check:
+    desc: Type-check the project
+    cmds:
+      - cargo check
+
+  fmt:
+    desc: Format Rust sources
+    cmds:
+      - cargo fmt
+
+  clippy:
+    desc: Run Clippy with warnings as errors
+    cmds:
+      - cargo clippy -- -D warnings
+
+  build:
+    desc: Build an optimized binary
+    cmds:
+      - cargo build --release
+
+  run:
+    desc: Run the debug binary
+    cmds:
+      - cargo run
+
+  clean:
+    desc: Clean build artifacts
+    cmds:
+      - cargo clean
+
