@@ -1,33 +1,200 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+#[cfg(target_os = "windows")]
+mod settings;
+#[cfg(target_os = "windows")]
+mod win32;
+
 slint::slint! {
+    import { CheckBox, Slider, VerticalBox, HorizontalBox, GroupBox, ComboBox } from "std-widgets.slint";
+
     export component AppWindow inherits Window {
-        width: 360px;
-        height: 260px;
+        width: 420px;
+        height: 340px;
         title: "See-Through Windows NG";
+
+        callback transparency-changed(int);
+        callback click-through-changed(bool);
+        callback topmost-changed(bool);
+
+        in-out property <int> transparency-value: 64;
+        in-out property <bool> click-through-checked: false;
+        in-out property <bool> topmost-checked: true;
+        in-out property <bool> topmost-enabled: false;
+        in-out property <string> hotkey-text: "Shift+Ctrl+Z";
+        in-out property <int> tracked-windows: 0;
 
         Rectangle {
             width: parent.width;
             height: parent.height;
-            background: @linear-gradient(0deg, #1d1f21, #2c313a);
+            background: @linear-gradient(180deg, #1e2127, #282c34);
 
             VerticalLayout {
-                spacing: 12px;
-                alignment: center;
+                padding: 20px;
+                spacing: 16px;
 
                 Text {
                     text: "See-Through Windows NG";
-                    font-size: 20px;
-                    color: #f5f7ff;
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: #61afef;
                     horizontal-alignment: center;
                 }
 
-                Text {
-                    text: "Use the tray icon to hide or restore the app.";
-                    wrap: word-wrap;
-                    width: parent.width * 0.8;
-                    color: #cdd3e0;
-                    horizontal-alignment: center;
+                Rectangle {
+                    background: #2c313a;
+                    border-radius: 8px;
+                    height: 80px;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "Hotkey";
+                            font-size: 12px;
+                            color: #5c6370;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Rectangle {
+                                background: #21252b;
+                                border-radius: 4px;
+                                height: 32px;
+                                width: 160px;
+
+                                Text {
+                                    text: hotkey-text;
+                                    font-size: 14px;
+                                    color: #98c379;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
+                                }
+                            }
+
+                            Text {
+                                text: "Toggle transparency";
+                                font-size: 13px;
+                                color: #abb2bf;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    background: #2c313a;
+                    border-radius: 8px;
+                    height: 90px;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            Text {
+                                text: "Transparency Level";
+                                font-size: 12px;
+                                color: #5c6370;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text {
+                                text: transparency-value;
+                                font-size: 12px;
+                                color: #e5c07b;
+                            }
+                        }
+
+                        Slider {
+                            minimum: 10;
+                            maximum: 250;
+                            value: transparency-value;
+                            changed(val) => {
+                                transparency-value = round(val);
+                                root.transparency-changed(transparency-value);
+                            }
+                        }
+
+                        HorizontalLayout {
+                            Text {
+                                text: "Transparent";
+                                font-size: 11px;
+                                color: #5c6370;
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Text {
+                                text: "Opaque";
+                                font-size: 11px;
+                                color: #5c6370;
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+
+                    Rectangle {
+                        background: #2c313a;
+                        border-radius: 8px;
+                        horizontal-stretch: 1;
+                        height: 50px;
+
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            CheckBox {
+                                text: "Click-through";
+                                checked: click-through-checked;
+                                toggled => {
+                                    click-through-checked = self.checked;
+                                    topmost-enabled = self.checked;
+                                    root.click-through-changed(self.checked);
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        background: #2c313a;
+                        border-radius: 8px;
+                        horizontal-stretch: 1;
+                        height: 50px;
+
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            CheckBox {
+                                text: "Keep on top";
+                                checked: topmost-checked;
+                                enabled: topmost-enabled;
+                                toggled => {
+                                    topmost-checked = self.checked;
+                                    root.topmost-changed(self.checked);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+
+                    Text {
+                        text: tracked-windows == 0 ? "No transparent windows" :
+                              tracked-windows == 1 ? "1 transparent window" :
+                              tracked-windows + " transparent windows";
+                        font-size: 12px;
+                        color: #5c6370;
+                    }
                 }
             }
         }
@@ -47,34 +214,178 @@ fn main() {
 #[cfg(target_os = "windows")]
 mod windows_app {
     use super::AppWindow;
+    use crate::settings::Settings;
+    use crate::win32::hotkey::{key_name_to_vk, HotkeyEvent, HotkeyManager};
+    use crate::win32::window::TransparencyController;
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
-    use winit::event::WindowEvent;
-    use slint::{CloseRequestResponse, ComponentHandle};
+    use slint::{CloseRequestResponse, ComponentHandle, SharedString};
+    use std::cell::RefCell;
     use std::error::Error;
+    use std::rc::Rc;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     };
+    use std::time::Duration;
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::core::w;
+    use winit::event::WindowEvent;
+
+    const OPTIONS_MENU_ID: &str = "options";
+    const EXIT_MENU_ID: &str = "exit";
 
     pub fn run() -> Result<(), Box<dyn Error>> {
+        if !check_single_instance() {
+            return Err("See Through Windows is already running!".into());
+        }
+
+        let settings = Rc::new(RefCell::new(Settings::load()));
+        let transparency = Rc::new(RefCell::new(TransparencyController::new(
+            settings.borrow().transparency,
+            settings.borrow().click_through,
+            settings.borrow().topmost,
+        )));
+        let hotkey_manager = Rc::new(RefCell::new(HotkeyManager::new()));
+
+        let s = settings.borrow();
+        if let Some(vk) = key_name_to_vk(&s.hotkey_key) {
+            hotkey_manager
+                .borrow()
+                .register(vk, s.hotkey_shift, s.hotkey_ctrl, s.hotkey_alt, s.hotkey_win);
+        }
+        drop(s);
+
         let ui = AppWindow::new()?;
-        let controller = Arc::new(VisibilityController::new(ui.as_weak()));
-        setup_close_handler(&ui, controller.clone());
-        setup_winit_filter(&ui, controller.clone());
-        TrayIconEvent::set_event_handler(Some({
-            let controller = controller.clone();
-            move |event| handle_tray_event(event, &controller)
-        }));
+        sync_ui_from_settings(&ui, &settings.borrow());
+
+        let vis_controller = Arc::new(VisibilityController::new(ui.as_weak()));
+        setup_close_handler(&ui, vis_controller.clone());
+        setup_winit_filter(&ui, vis_controller.clone());
+
+        setup_ui_callbacks(&ui, settings.clone(), transparency.clone());
+
+        let menu = build_tray_menu();
         let icon = build_icon()?;
         let _tray: TrayIcon = TrayIconBuilder::new()
             .with_tooltip("See-Through Windows NG")
             .with_icon(icon)
+            .with_menu(Box::new(menu))
             .build()?;
-        ui.window().show()?;
-        controller.set_visible_flag(true);
+
+        let exiting = Arc::new(AtomicBool::new(false));
+
+        TrayIconEvent::set_event_handler(Some({
+            let controller = vis_controller.clone();
+            move |event| handle_tray_event(event, &controller)
+        }));
+
+        MenuEvent::set_event_handler(Some({
+            let controller = vis_controller.clone();
+            let exiting = exiting.clone();
+            move |event| handle_menu_event(event, &controller, &exiting)
+        }));
+
+        let timer = slint::Timer::default();
+        {
+            let hotkey_manager = hotkey_manager.clone();
+            let transparency = transparency.clone();
+            let ui_weak = ui.as_weak();
+            timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(16),
+                move || {
+                    let hk = hotkey_manager.borrow();
+                    while let Some(event) = hk.try_recv() {
+                        match event {
+                            HotkeyEvent::Pressed => {
+                                let mut t = transparency.borrow_mut();
+                                let _ = t.toggle_foreground();
+                                if let Some(ui) = ui_weak.upgrade() {
+                                    ui.set_tracked_windows(t.tracked_count() as i32);
+                                }
+                            }
+                            HotkeyEvent::Shutdown => {}
+                        }
+                    }
+                },
+            );
+        }
+
+        ui.window().hide()?;
+        vis_controller.set_visible_flag(false);
+
         slint::run_event_loop_until_quit()?;
+
+        transparency.borrow_mut().restore_all();
+        settings.borrow().save();
+
         Ok(())
+    }
+
+    fn check_single_instance() -> bool {
+        unsafe {
+            let _ = CreateMutexW(None, true, w!("MOBZystems.SeeThroughWindows"));
+            GetLastError() != ERROR_ALREADY_EXISTS
+        }
+    }
+
+    fn sync_ui_from_settings(ui: &AppWindow, settings: &Settings) {
+        ui.set_transparency_value(settings.transparency as i32);
+        ui.set_click_through_checked(settings.click_through);
+        ui.set_topmost_checked(settings.topmost);
+        ui.set_topmost_enabled(settings.click_through);
+
+        let hotkey_text = format!(
+            "{}{}{}{}{}",
+            if settings.hotkey_shift { "Shift+" } else { "" },
+            if settings.hotkey_ctrl { "Ctrl+" } else { "" },
+            if settings.hotkey_alt { "Alt+" } else { "" },
+            if settings.hotkey_win { "Win+" } else { "" },
+            settings.hotkey_key
+        );
+        ui.set_hotkey_text(SharedString::from(hotkey_text));
+    }
+
+    fn setup_ui_callbacks(
+        ui: &AppWindow,
+        settings: Rc<RefCell<Settings>>,
+        transparency: Rc<RefCell<TransparencyController>>,
+    ) {
+        let s = settings.clone();
+        let t = transparency.clone();
+        ui.on_transparency_changed(move |val| {
+            s.borrow_mut().transparency = val as u8;
+            t.borrow_mut().default_alpha = val as u8;
+        });
+
+        let s = settings.clone();
+        let t = transparency.clone();
+        ui.on_click_through_changed(move |checked| {
+            s.borrow_mut().click_through = checked;
+            t.borrow_mut().click_through = checked;
+        });
+
+        let s = settings.clone();
+        let t = transparency.clone();
+        ui.on_topmost_changed(move |checked| {
+            s.borrow_mut().topmost = checked;
+            t.borrow_mut().topmost = checked;
+        });
+    }
+
+    fn build_tray_menu() -> Menu {
+        let menu = Menu::new();
+        let options_item = MenuItem::with_id(OPTIONS_MENU_ID, "Options...", true, None);
+        let exit_item = MenuItem::with_id(EXIT_MENU_ID, "Exit", true, None);
+
+        let _ = menu.append(&options_item);
+        let _ = menu.append(&PredefinedMenuItem::separator());
+        let _ = menu.append(&exit_item);
+
+        menu
     }
 
     struct VisibilityController {
@@ -155,10 +466,26 @@ mod windows_app {
 
     fn handle_tray_event(event: TrayIconEvent, controller: &Arc<VisibilityController>) {
         match event {
-            TrayIconEvent::Click { button: MouseButton::Left, .. } => {
-                VisibilityController::request_show(controller)
-            }
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                ..
+            } => VisibilityController::request_show(controller),
             TrayIconEvent::DoubleClick { .. } => VisibilityController::request_show(controller),
+            _ => {}
+        }
+    }
+
+    fn handle_menu_event(
+        event: MenuEvent,
+        controller: &Arc<VisibilityController>,
+        exiting: &Arc<AtomicBool>,
+    ) {
+        match event.id().0.as_str() {
+            OPTIONS_MENU_ID => VisibilityController::request_show(controller),
+            EXIT_MENU_ID => {
+                exiting.store(true, Ordering::SeqCst);
+                let _ = slint::quit_event_loop();
+            }
             _ => {}
         }
     }
@@ -168,9 +495,16 @@ mod windows_app {
         let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
         for y in 0..SIZE {
             for x in 0..SIZE {
-                let r = (x * 8).min(255) as u8;
-                let g = (y * 8).min(255) as u8;
-                rgba.extend_from_slice(&[r, g, 200, 255]);
+                let cx = (x as f32 - 16.0).abs();
+                let cy = (y as f32 - 16.0).abs();
+                let dist = (cx * cx + cy * cy).sqrt();
+                if dist < 14.0 && dist > 8.0 {
+                    rgba.extend_from_slice(&[97, 175, 239, 255]);
+                } else if dist <= 8.0 {
+                    rgba.extend_from_slice(&[152, 195, 121, 200]);
+                } else {
+                    rgba.extend_from_slice(&[0, 0, 0, 0]);
+                }
             }
         }
         Icon::from_rgba(rgba, SIZE, SIZE)

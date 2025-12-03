@@ -1,0 +1,94 @@
+use winreg::enums::*;
+use winreg::RegKey;
+
+const REG_PATH: &str = r"Software\MOBZystems\MOBZXRay";
+
+#[derive(Clone)]
+pub struct Settings {
+    pub transparency: u8,
+    pub click_through: bool,
+    pub topmost: bool,
+    pub hotkey_key: String,
+    pub hotkey_shift: bool,
+    pub hotkey_ctrl: bool,
+    pub hotkey_alt: bool,
+    pub hotkey_win: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            transparency: 64,
+            click_through: false,
+            topmost: true,
+            hotkey_key: "Z".to_string(),
+            hotkey_shift: true,
+            hotkey_ctrl: true,
+            hotkey_alt: false,
+            hotkey_win: false,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load() -> Self {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        let key = hkcu.open_subkey(REG_PATH).ok();
+
+        let transparency = key
+            .as_ref()
+            .and_then(|k| k.get_value::<String, _>("Transparency").ok())
+            .and_then(|v| v.parse::<u8>().ok())
+            .unwrap_or(64)
+            .clamp(10, 250);
+
+        let click_through = Self::read_bool(&key, "ClickThrough", false);
+        let topmost = Self::read_bool(&key, "TopMost", true);
+
+        let hotkey_key = key
+            .as_ref()
+            .and_then(|k| k.get_value::<String, _>("Hotkey").ok())
+            .unwrap_or_else(|| "Z".to_string());
+
+        let hotkey_shift = Self::read_bool(&key, "Shift", true);
+        let hotkey_ctrl = Self::read_bool(&key, "Control", true);
+        let hotkey_alt = Self::read_bool(&key, "Alt", false);
+        let hotkey_win = Self::read_bool(&key, "Windows", false);
+
+        Self {
+            transparency,
+            click_through,
+            topmost,
+            hotkey_key,
+            hotkey_shift,
+            hotkey_ctrl,
+            hotkey_alt,
+            hotkey_win,
+        }
+    }
+
+    pub fn save(&self) {
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok((key, _)) = hkcu.create_subkey(REG_PATH) {
+            let _ = key.set_value("Transparency", &self.transparency.to_string());
+            let _ = key.set_value("ClickThrough", &Self::bool_to_string(self.click_through));
+            let _ = key.set_value("TopMost", &Self::bool_to_string(self.topmost));
+            let _ = key.set_value("Hotkey", &self.hotkey_key);
+            let _ = key.set_value("Shift", &Self::bool_to_string(self.hotkey_shift));
+            let _ = key.set_value("Control", &Self::bool_to_string(self.hotkey_ctrl));
+            let _ = key.set_value("Alt", &Self::bool_to_string(self.hotkey_alt));
+            let _ = key.set_value("Windows", &Self::bool_to_string(self.hotkey_win));
+        }
+    }
+
+    fn read_bool(key: &Option<RegKey>, name: &str, default: bool) -> bool {
+        key.as_ref()
+            .and_then(|k| k.get_value::<String, _>(name).ok())
+            .map(|v| v == "1")
+            .unwrap_or(default)
+    }
+
+    fn bool_to_string(b: bool) -> &'static str {
+        if b { "1" } else { "0" }
+    }
+}
