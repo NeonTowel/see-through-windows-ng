@@ -1,14 +1,31 @@
 use std::collections::HashMap;
-use windows::Win32::Foundation::HWND;
+use std::mem;
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetDesktopWindow, GetForegroundWindow, GetShellWindow, GetWindowLongW, SetWindowLongW,
-    SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+    EnumWindows, GetAncestor, GetClassNameW, GetDesktopWindow, GetForegroundWindow,
+    GetShellWindow, GetWindow, GetWindowLongW, GetWindowTextW, IsIconic, IsWindowVisible,
+    SetWindowLongW, SetWindowPos, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, HWND_NOTOPMOST,
+    HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
 };
 
 const WS_EX_LAYERED: i32 = 0x80000;
 const WS_EX_TRANSPARENT: i32 = 0x20;
 const LWA_ALPHA: u32 = 2;
 const OPAQUE: u8 = 255;
+const WS_EX_TOOLWINDOW: i32 = 0x80;
+const EXCLUDED_CLASS_NAMES: &[&str] = &[
+    "Shell_TrayWnd",
+    "Shell_SecondaryTrayWnd",
+    "NotifyIconOverflowWindow",
+    "Progman",
+    "WorkerW",
+    "ApplicationFrameWindow",
+    "XamlExplorerHostIslandWindow",
+];
+const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
+const CORE_WINDOW_EXCLUDE_PATTERNS: &[&str] =
+    &["start", "action center", "notification", "search"];
 
 #[link(name = "user32")]
 unsafe extern "system" {
@@ -125,6 +142,138 @@ impl WindowApi {
     }
 }
 
+pub struct WindowFilter;
+
+impl WindowFilter {
+    pub fn is_valid_target(hwnd: HWND) -> bool {
+        if !WindowApi::is_valid(hwnd) {
+            return false;
+        }
+
+        if hwnd == WindowApi::get_desktop() || hwnd == WindowApi::get_shell() {
+            return false;
+        }
+
+        unsafe {
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return false;
+            }
+        }
+
+        if let Some(class_name) = Self::get_class_name(hwnd) {
+            if Self::is_excluded_class(&class_name) {
+                return false;
+            }
+
+            if class_name == CORE_WINDOW_CLASS && Self::is_core_window_excluded(hwnd) {
+                return false;
+            }
+        }
+
+        if Self::has_owner(hwnd) && !Self::is_alt_tab_window(hwnd) {
+            return false;
+        }
+
+        if Self::is_cloaked(hwnd) {
+            return false;
+        }
+
+        let style = WindowApi::get_ex_style(hwnd);
+        if (style & WS_EX_TOOLWINDOW) != 0 {
+            return false;
+        }
+
+        true
+    }
+
+    pub fn enumerate_visible_windows() -> Vec<HWND> {
+        let mut windows = Vec::new();
+        unsafe {
+            let ptr = &mut windows as *mut Vec<HWND>;
+            let _ = EnumWindows(Some(enum_windows_callback), LPARAM(ptr as isize));
+        }
+        windows
+    }
+
+    fn get_class_name(hwnd: HWND) -> Option<String> {
+        let mut buffer = [0u16; 256];
+        unsafe {
+            let length = GetClassNameW(hwnd, &mut buffer);
+            if length > 0 {
+                return Some(String::from_utf16_lossy(&buffer[..length as usize]));
+            }
+        }
+        None
+    }
+
+    fn is_excluded_class(class_name: &str) -> bool {
+        EXCLUDED_CLASS_NAMES
+            .iter()
+            .any(|excluded| excluded.eq_ignore_ascii_case(class_name))
+    }
+
+    fn get_window_text(hwnd: HWND) -> Option<String> {
+        let mut buffer = [0u16; 512];
+        unsafe {
+            let length = GetWindowTextW(hwnd, &mut buffer);
+            if length > 0 {
+                return Some(String::from_utf16_lossy(&buffer[..length as usize]));
+            }
+        }
+        None
+    }
+
+    fn is_core_window_excluded(hwnd: HWND) -> bool {
+        Self::get_window_text(hwnd)
+            .map(|title| {
+                let normalized = title.to_lowercase();
+                CORE_WINDOW_EXCLUDE_PATTERNS
+                    .iter()
+                    .any(|pattern| normalized.contains(pattern))
+            })
+            .unwrap_or(false)
+    }
+
+    fn is_cloaked(hwnd: HWND) -> bool {
+        let mut cloaked: u32 = 0;
+        let size = mem::size_of::<u32>() as u32;
+        unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED,
+                &mut cloaked as *mut _ as *mut _,
+                size,
+            )
+            .is_ok()
+                && cloaked != 0
+        }
+    }
+
+    fn has_owner(hwnd: HWND) -> bool {
+        unsafe {
+            if let Ok(owner) = GetWindow(hwnd, GW_OWNER) {
+                !owner.0.is_null()
+            } else {
+                false
+            }
+        }
+    }
+
+    fn is_alt_tab_window(hwnd: HWND) -> bool {
+        unsafe { GetAncestor(hwnd, GA_ROOTOWNER) == hwnd }
+    }
+}
+
+unsafe extern "system" fn enum_windows_callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let windows_ptr = lparam.0 as *mut Vec<HWND>;
+    if let Some(windows) = unsafe { windows_ptr.as_mut() } {
+        if WindowFilter::is_valid_target(hwnd) {
+            windows.push(hwnd);
+        }
+    }
+    BOOL(1)
+}
+
 pub struct TransparencyController {
     tracker: WindowTracker,
     pub default_alpha: u8,
@@ -168,6 +317,53 @@ impl TransparencyController {
             }
             self.tracker.remove(hwnd);
             return Ok(());
+        }
+
+        let original_style = WindowApi::get_ex_style(hwnd);
+        let original_alpha = WindowApi::get_layered_alpha(hwnd).unwrap_or(OPAQUE);
+
+        let mut new_style = original_style | WS_EX_LAYERED;
+        if self.click_through {
+            new_style |= WS_EX_TRANSPARENT;
+        }
+
+        if original_style != new_style {
+            WindowApi::set_ex_style(hwnd, new_style);
+        }
+
+        if !WindowApi::set_layered_alpha(hwnd, self.default_alpha) {
+            return Err("Failed to set transparency");
+        }
+
+        self.tracker.track(hwnd, original_style, original_alpha);
+        if let Some(info) = self.tracker.get_mut(hwnd) {
+            info.current_alpha = self.default_alpha;
+        }
+
+        if self.click_through && self.topmost {
+            WindowApi::set_topmost(hwnd, true);
+        }
+
+        Ok(())
+    }
+
+    pub fn apply_to_all_visible(&mut self, own_hwnd: Option<HWND>) -> usize {
+        let windows = WindowFilter::enumerate_visible_windows();
+        let mut applied_count = 0;
+        for hwnd in windows {
+            if Some(hwnd) == own_hwnd {
+                continue;
+            }
+            if self.apply_transparency(hwnd).is_ok() {
+                applied_count += 1;
+            }
+        }
+        applied_count
+    }
+
+    fn apply_transparency(&mut self, hwnd: HWND) -> Result<(), &'static str> {
+        if self.tracker.get_mut(hwnd).is_some() {
+            return Err("Already transparent");
         }
 
         let original_style = WindowApi::get_ex_style(hwnd);

@@ -10,17 +10,19 @@ slint::slint! {
 
     export component AppWindow inherits Window {
         width: 420px;
-        height: 340px;
+        height: 390px;
         title: "See-Through Windows NG";
 
         callback transparency-changed(int);
         callback click-through-changed(bool);
         callback topmost-changed(bool);
+        callback auto-apply-changed(bool);
 
         in-out property <int> transparency-value: 64;
         in-out property <bool> click-through-checked: false;
         in-out property <bool> topmost-checked: true;
         in-out property <bool> topmost-enabled: false;
+        in-out property <bool> auto-apply-checked: false;
         in-out property <string> hotkey-text: "Shift+Ctrl+Z";
         in-out property <int> tracked-windows: 0;
 
@@ -182,6 +184,26 @@ slint::slint! {
                     }
                 }
 
+                Rectangle {
+                    background: #2c313a;
+                    border-radius: 8px;
+                    height: 50px;
+
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        CheckBox {
+                            text: "Apply transparency to all windows on startup";
+                            checked: auto-apply-checked;
+                            toggled => {
+                                auto-apply-checked = self.checked;
+                                root.auto-apply-changed(self.checked);
+                            }
+                        }
+                    }
+                }
+
                 Rectangle { vertical-stretch: 1; }
 
                 HorizontalLayout {
@@ -218,6 +240,7 @@ mod windows_app {
     use crate::win32::hotkey::{key_name_to_vk, HotkeyEvent, HotkeyManager};
     use crate::win32::window::TransparencyController;
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use slint::{CloseRequestResponse, ComponentHandle, SharedString};
     use std::cell::RefCell;
     use std::error::Error;
@@ -229,7 +252,7 @@ mod windows_app {
     use std::time::Duration;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::w;
     use winit::event::WindowEvent;
@@ -266,6 +289,17 @@ mod windows_app {
         setup_winit_filter(&ui, vis_controller.clone());
 
         setup_ui_callbacks(&ui, settings.clone(), transparency.clone());
+
+        let auto_apply_startup = { settings.borrow().auto_apply_on_startup };
+        if auto_apply_startup {
+            let own_hwnd = get_own_hwnd(&ui);
+            {
+                transparency
+                    .borrow_mut()
+                    .apply_to_all_visible(own_hwnd);
+            }
+            ui.set_tracked_windows(transparency.borrow().tracked_count() as i32);
+        }
 
         let menu = build_tray_menu();
         let icon = build_icon()?;
@@ -332,11 +366,12 @@ mod windows_app {
         }
     }
 
-    fn sync_ui_from_settings(ui: &AppWindow, settings: &Settings) {
-        ui.set_transparency_value(settings.transparency as i32);
-        ui.set_click_through_checked(settings.click_through);
-        ui.set_topmost_checked(settings.topmost);
-        ui.set_topmost_enabled(settings.click_through);
+fn sync_ui_from_settings(ui: &AppWindow, settings: &Settings) {
+    ui.set_transparency_value(settings.transparency as i32);
+    ui.set_click_through_checked(settings.click_through);
+    ui.set_topmost_checked(settings.topmost);
+    ui.set_topmost_enabled(settings.click_through);
+    ui.set_auto_apply_checked(settings.auto_apply_on_startup);
 
         let hotkey_text = format!(
             "{}{}{}{}{}",
@@ -373,6 +408,11 @@ mod windows_app {
         ui.on_topmost_changed(move |checked| {
             s.borrow_mut().topmost = checked;
             t.borrow_mut().topmost = checked;
+        });
+
+        let s = settings.clone();
+        ui.on_auto_apply_changed(move |checked| {
+            s.borrow_mut().auto_apply_on_startup = checked;
         });
     }
 
@@ -508,5 +548,18 @@ mod windows_app {
             }
         }
         Icon::from_rgba(rgba, SIZE, SIZE)
+    }
+
+    fn get_own_hwnd(ui: &AppWindow) -> Option<HWND> {
+        ui.window()
+            .with_winit_window(|w| {
+                if let Ok(handle) = w.window_handle() {
+                    if let RawWindowHandle::Win32(h) = handle.as_raw() {
+                        return Some(HWND(h.hwnd.get() as *mut _));
+                    }
+                }
+                None
+            })
+            .flatten()
     }
 }

@@ -13,6 +13,7 @@ pub struct Settings {
     pub hotkey_ctrl: bool,
     pub hotkey_alt: bool,
     pub hotkey_win: bool,
+    pub auto_apply_on_startup: bool,
 }
 
 impl Default for Settings {
@@ -26,6 +27,7 @@ impl Default for Settings {
             hotkey_ctrl: true,
             hotkey_alt: false,
             hotkey_win: false,
+            auto_apply_on_startup: false,
         }
     }
 }
@@ -54,6 +56,7 @@ impl Settings {
         let hotkey_ctrl = Self::read_bool(&key, "Control", true);
         let hotkey_alt = Self::read_bool(&key, "Alt", false);
         let hotkey_win = Self::read_bool(&key, "Windows", false);
+        let auto_apply_on_startup = Self::read_bool(&key, "AutoApplyOnStartup", false);
 
         Self {
             transparency,
@@ -64,6 +67,7 @@ impl Settings {
             hotkey_ctrl,
             hotkey_alt,
             hotkey_win,
+            auto_apply_on_startup,
         }
     }
 
@@ -78,6 +82,7 @@ impl Settings {
             let _ = key.set_value("Control", &Self::bool_to_string(self.hotkey_ctrl));
             let _ = key.set_value("Alt", &Self::bool_to_string(self.hotkey_alt));
             let _ = key.set_value("Windows", &Self::bool_to_string(self.hotkey_win));
+            let _ = key.set_value("AutoApplyOnStartup", &Self::bool_to_string(self.auto_apply_on_startup));
         }
     }
 
