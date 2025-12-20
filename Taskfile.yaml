@@ -1,4 +1,4 @@
-version: '3'
+version: "3"
 
 tasks:
   check:
@@ -17,6 +17,11 @@ tasks:
       - cargo clippy -- -D warnings
 
   build:
+    desc: Build debug binary
+    cmds:
+      - cargo build
+
+  release:
     desc: Build an optimized binary
     cmds:
       - cargo build --release
@@ -30,4 +35,3 @@ tasks:
     desc: Clean build artifacts
     cmds:
       - cargo clean
-
