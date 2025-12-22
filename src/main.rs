@@ -10,19 +10,21 @@ slint::slint! {
 
     export component AppWindow inherits Window {
         width: 420px;
-        height: 390px;
+        height: 520px;
         title: "See-Through Windows NG";
 
         callback transparency-changed(int);
         callback click-through-changed(bool);
         callback topmost-changed(bool);
         callback auto-apply-changed(bool);
+        callback adjust-transparency-changed(bool);
 
         in-out property <int> transparency-value: 64;
         in-out property <bool> click-through-checked: false;
         in-out property <bool> topmost-checked: true;
         in-out property <bool> topmost-enabled: false;
         in-out property <bool> auto-apply-checked: false;
+        in-out property <bool> adjust-transparency-checked: true;
         in-out property <string> hotkey-text: "Shift+Ctrl+Z";
         in-out property <int> tracked-windows: 0;
 
@@ -204,6 +206,25 @@ slint::slint! {
                     }
                 }
 
+                Rectangle {
+                    background: #2c313a;
+                    border-radius: 8px;
+                    height: 72px;
+
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        CheckBox {
+                            text: "Enable transparency adjustment\n(Ctrl+Shift+PageUp/PageDown)";
+                            checked: adjust-transparency-checked;
+                            toggled => {
+                                adjust-transparency-checked = self.checked;
+                                root.adjust-transparency-changed(self.checked);
+                            }
+                        }
+                    }
+                }
                 Rectangle { vertical-stretch: 1; }
 
                 HorizontalLayout {
@@ -237,14 +258,15 @@ fn main() {
 mod windows_app {
     use super::AppWindow;
     use crate::settings::Settings;
-    use crate::win32::hotkey::{key_name_to_vk, HotkeyEvent, HotkeyManager};
-    use crate::win32::window::TransparencyController;
-    use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
+    use crate::win32::hotkey::{HotkeyEvent, HotkeyManager, key_name_to_vk};
+    use crate::win32::window::{TransparencyController, WindowEventHook, WindowFilter};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
     use slint::{CloseRequestResponse, ComponentHandle, SharedString};
     use std::cell::RefCell;
     use std::error::Error;
     use std::rc::Rc;
+    use std::sync::mpsc::Receiver;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -252,7 +274,7 @@ mod windows_app {
     use std::time::Duration;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HWND};
+    use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::w;
     use winit::event::WindowEvent;
@@ -275,9 +297,13 @@ mod windows_app {
 
         let s = settings.borrow();
         if let Some(vk) = key_name_to_vk(&s.hotkey_key) {
-            hotkey_manager
-                .borrow()
-                .register(vk, s.hotkey_shift, s.hotkey_ctrl, s.hotkey_alt, s.hotkey_win);
+            hotkey_manager.borrow().register(
+                vk,
+                s.hotkey_shift,
+                s.hotkey_ctrl,
+                s.hotkey_alt,
+                s.hotkey_win,
+            );
         }
         drop(s);
 
@@ -288,17 +314,26 @@ mod windows_app {
         setup_close_handler(&ui, vis_controller.clone());
         setup_winit_filter(&ui, vis_controller.clone());
 
-        setup_ui_callbacks(&ui, settings.clone(), transparency.clone());
+        let (window_hook, window_show_receiver) = WindowEventHook::new();
+        let window_hook = Arc::new(RefCell::new(window_hook));
+        let window_show_receiver = Rc::new(RefCell::new(window_show_receiver));
 
+        setup_ui_callbacks(
+            &ui,
+            settings.clone(),
+            transparency.clone(),
+            window_hook.clone(),
+            window_show_receiver.clone(),
+        );
+
+        let own_hwnd = get_own_hwnd(&ui);
         let auto_apply_startup = { settings.borrow().auto_apply_on_startup };
         if auto_apply_startup {
-            let own_hwnd = get_own_hwnd(&ui);
             {
-                transparency
-                    .borrow_mut()
-                    .apply_to_all_visible(own_hwnd);
+                transparency.borrow_mut().apply_to_all_visible(own_hwnd);
             }
             ui.set_tracked_windows(transparency.borrow().tracked_count() as i32);
+            let _ = window_hook.borrow_mut().install();
         }
 
         let menu = build_tray_menu();
@@ -322,11 +357,15 @@ mod windows_app {
             move |event| handle_menu_event(event, &controller, &exiting)
         }));
 
+        let own_hwnd = get_own_hwnd(&ui);
         let timer = slint::Timer::default();
         {
             let hotkey_manager = hotkey_manager.clone();
             let transparency = transparency.clone();
             let ui_weak = ui.as_weak();
+            let window_show_receiver = window_show_receiver.clone();
+            let settings = settings.clone();
+            let own_hwnd = own_hwnd;
             timer.start(
                 slint::TimerMode::Repeated,
                 Duration::from_millis(16),
@@ -341,7 +380,33 @@ mod windows_app {
                                     ui.set_tracked_windows(t.tracked_count() as i32);
                                 }
                             }
+                            HotkeyEvent::IncreaseTransparency => {
+                                if settings.borrow().adjust_transparency_enabled {
+                                    let mut t = transparency.borrow_mut();
+                                    let _ = t.increase_active_window_transparency(10);
+                                }
+                            }
+                            HotkeyEvent::DecreaseTransparency => {
+                                if settings.borrow().adjust_transparency_enabled {
+                                    let mut t = transparency.borrow_mut();
+                                    let _ = t.decrease_active_window_transparency(10);
+                                }
+                            }
                             HotkeyEvent::Shutdown => {}
+                        }
+                    }
+
+                    if settings.borrow().auto_apply_on_startup {
+                        let receiver = window_show_receiver.borrow_mut();
+                        while let Ok(hwnd_isize) = receiver.try_recv() {
+                            let hwnd = HWND(hwnd_isize as *mut _);
+                            if Some(hwnd) != own_hwnd && WindowFilter::is_valid_target(hwnd) {
+                                let mut t = transparency.borrow_mut();
+                                let _ = t.apply_transparency(hwnd);
+                                if let Some(ui) = ui_weak.upgrade() {
+                                    ui.set_tracked_windows(t.tracked_count() as i32);
+                                }
+                            }
                         }
                     }
                 },
@@ -366,12 +431,12 @@ mod windows_app {
         }
     }
 
-fn sync_ui_from_settings(ui: &AppWindow, settings: &Settings) {
-    ui.set_transparency_value(settings.transparency as i32);
-    ui.set_click_through_checked(settings.click_through);
-    ui.set_topmost_checked(settings.topmost);
-    ui.set_topmost_enabled(settings.click_through);
-    ui.set_auto_apply_checked(settings.auto_apply_on_startup);
+    fn sync_ui_from_settings(ui: &AppWindow, settings: &Settings) {
+        ui.set_transparency_value(settings.transparency as i32);
+        ui.set_click_through_checked(settings.click_through);
+        ui.set_topmost_checked(settings.topmost);
+        ui.set_topmost_enabled(settings.click_through);
+        ui.set_auto_apply_checked(settings.auto_apply_on_startup);
 
         let hotkey_text = format!(
             "{}{}{}{}{}",
@@ -388,6 +453,8 @@ fn sync_ui_from_settings(ui: &AppWindow, settings: &Settings) {
         ui: &AppWindow,
         settings: Rc<RefCell<Settings>>,
         transparency: Rc<RefCell<TransparencyController>>,
+        window_hook: Arc<RefCell<WindowEventHook>>,
+        _window_show_receiver: Rc<RefCell<Receiver<isize>>>,
     ) {
         let s = settings.clone();
         let t = transparency.clone();
@@ -411,8 +478,20 @@ fn sync_ui_from_settings(ui: &AppWindow, settings: &Settings) {
         });
 
         let s = settings.clone();
+        let hook = window_hook.clone();
         ui.on_auto_apply_changed(move |checked| {
             s.borrow_mut().auto_apply_on_startup = checked;
+            let mut h = hook.borrow_mut();
+            if checked && !h.is_installed() {
+                let _ = h.install();
+            } else if !checked && h.is_installed() {
+                h.uninstall();
+            }
+        });
+
+        let s = settings.clone();
+        ui.on_adjust_transparency_changed(move |checked| {
+            s.borrow_mut().adjust_transparency_enabled = checked;
         });
     }
 

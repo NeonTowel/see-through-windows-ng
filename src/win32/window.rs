@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::mem;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::Mutex;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -27,6 +29,121 @@ const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
 const CORE_WINDOW_EXCLUDE_PATTERNS: &[&str] =
     &["start", "action center", "notification", "search"];
 
+const EVENT_OBJECT_SHOW: u32 = 3;
+const WINEVENT_OUTOFCONTEXT: u32 = 0;
+
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+pub struct HWINEVENTHOOK(*mut std::ffi::c_void);
+
+unsafe impl Send for HWINEVENTHOOK {}
+unsafe impl Sync for HWINEVENTHOOK {}
+
+impl HWINEVENTHOOK {
+    pub fn is_invalid(&self) -> bool {
+        self.0.is_null()
+    }
+}
+
+pub type WindowShowEventCallback = unsafe extern "system" fn(
+    hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    id_event_thread: u32,
+    dwms_event_time: u32,
+);
+
+pub struct WindowEventHook {
+    handle: Option<HWINEVENTHOOK>,
+    sender: Option<Sender<isize>>,
+}
+
+static HOOK_SENDER: Mutex<Option<Sender<isize>>> = Mutex::new(None);
+
+impl WindowEventHook {
+    pub fn new() -> (Self, std::sync::mpsc::Receiver<isize>) {
+        let (sender, receiver) = channel();
+        (
+            WindowEventHook {
+                handle: None,
+                sender: Some(sender.clone()),
+            },
+            receiver,
+        )
+    }
+
+    pub fn install(&mut self) -> Result<(), &'static str> {
+        if self.handle.is_some() {
+            return Err("Hook already installed");
+        }
+
+        if let Some(sender) = &self.sender {
+            *HOOK_SENDER.lock().unwrap() = Some(sender.clone());
+        }
+
+        unsafe {
+            let hook = SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_SHOW,
+                None,
+                Some(window_show_event_callback),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
+
+            if hook.is_invalid() {
+                *HOOK_SENDER.lock().unwrap() = None;
+                return Err("Failed to install window event hook");
+            }
+
+            self.handle = Some(hook);
+        }
+
+        Ok(())
+    }
+
+    pub fn uninstall(&mut self) {
+        if let Some(hook) = self.handle {
+            unsafe {
+                let _ = UnhookWinEvent(hook);
+            }
+            self.handle = None;
+            *HOOK_SENDER.lock().unwrap() = None;
+        }
+    }
+
+    pub fn is_installed(&self) -> bool {
+        self.handle.is_some()
+    }
+}
+
+impl Drop for WindowEventHook {
+    fn drop(&mut self) {
+        self.uninstall();
+    }
+}
+
+unsafe extern "system" fn window_show_event_callback(
+    _hook: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    _id_object: i32,
+    _id_child: i32,
+    _id_event_thread: u32,
+    _dwms_event_time: u32,
+) {
+    if event == EVENT_OBJECT_SHOW {
+        if let Ok(guard) = HOOK_SENDER.lock() {
+            if let Some(sender) = guard.as_ref() {
+                let _ = sender.send(hwnd.0 as isize);
+            }
+        }
+    }
+}
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn SetLayeredWindowAttributes(hwnd: HWND, crkey: u32, balpha: u8, dwflags: u32) -> i32;
@@ -36,6 +153,16 @@ unsafe extern "system" {
         pbalpha: *mut u8,
         pdwflags: *mut u32,
     ) -> i32;
+    fn SetWinEventHook(
+        event_min: u32,
+        event_max: u32,
+        h_mod_win_event_hook: Option<*mut std::ffi::c_void>,
+        lpfn_win_event_hook: Option<WindowShowEventCallback>,
+        id_process: u32,
+        id_thread: u32,
+        dw_flags: u32,
+    ) -> HWINEVENTHOOK;
+    fn UnhookWinEvent(h_win_event_hook: HWINEVENTHOOK) -> i32;
 }
 
 pub struct WindowInfo {
@@ -347,6 +474,43 @@ impl TransparencyController {
         Ok(())
     }
 
+    pub fn increase_active_window_transparency(&mut self, step: u8) -> Result<(), String> {
+        let hwnd = self.get_foreground_window()?;
+        self.adjust_window_transparency(hwnd, -(step as i16))
+    }
+
+    pub fn decrease_active_window_transparency(&mut self, step: u8) -> Result<(), String> {
+        let hwnd = self.get_foreground_window()?;
+        self.adjust_window_transparency(hwnd, step as i16)
+    }
+
+    fn adjust_window_transparency(&mut self, hwnd: HWND, delta: i16) -> Result<(), String> {
+        let current_alpha = if let Some(info) = self.tracker.get_mut(hwnd) {
+            info.current_alpha
+        } else {
+            self.apply_transparency(hwnd)?;
+            self.default_alpha
+        };
+        let new_alpha = ((current_alpha as i16) + delta).max(10).min(250) as u8;
+        if WindowApi::set_layered_alpha(hwnd, new_alpha) {
+            if let Some(info) = self.tracker.get_mut(hwnd) {
+                info.current_alpha = new_alpha;
+            }
+            Ok(())
+        } else {
+            Err("Failed to adjust window transparency".to_string())
+        }
+    }
+
+    fn get_foreground_window(&self) -> Result<HWND, String> {
+        let hwnd = WindowApi::get_foreground();
+        if WindowApi::is_valid(hwnd) {
+            Ok(hwnd)
+        } else {
+            Err("No foreground window".to_string())
+        }
+    }
+
     pub fn apply_to_all_visible(&mut self, own_hwnd: Option<HWND>) -> usize {
         let windows = WindowFilter::enumerate_visible_windows();
         let mut applied_count = 0;
@@ -361,7 +525,7 @@ impl TransparencyController {
         applied_count
     }
 
-    fn apply_transparency(&mut self, hwnd: HWND) -> Result<(), &'static str> {
+    pub fn apply_transparency(&mut self, hwnd: HWND) -> Result<(), &'static str> {
         if self.tracker.get_mut(hwnd).is_some() {
             return Err("Already transparent");
         }

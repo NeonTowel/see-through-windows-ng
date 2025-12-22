@@ -4,7 +4,8 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
+    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT,
+    MOD_WIN, VK_NEXT, VK_PRIOR,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
@@ -13,17 +14,27 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
-const HOTKEY_ID: i32 = 1;
+const HOTKEY_ID_TOGGLE: i32 = 1;
+const HOTKEY_ID_INCREASE: i32 = 2;
+const HOTKEY_ID_DECREASE: i32 = 3;
 
 pub enum HotkeyEvent {
     Pressed,
+    IncreaseTransparency,
+    DecreaseTransparency,
     Shutdown,
 }
 
 #[allow(dead_code)]
 pub enum HotkeyCommand {
-    Register { key: u32, shift: bool, ctrl: bool, alt: bool, win: bool },
-    Unregister,
+    Register {
+        id: i32,
+        key: u32,
+        shift: bool,
+        ctrl: bool,
+        alt: bool,
+        win: bool,
+    },
     Shutdown,
 }
 
@@ -66,7 +77,7 @@ fn create_message_window() -> Option<HWND> {
     }
 }
 
-fn register_hotkey(hwnd: HWND, key: u32, shift: bool, ctrl: bool, alt: bool, win: bool) -> bool {
+fn register_hotkey(hwnd: HWND, id: i32, key: u32, shift: bool, ctrl: bool, alt: bool, win: bool) -> bool {
     let mut modifiers = HOT_KEY_MODIFIERS(0);
     if shift {
         modifiers |= MOD_SHIFT;
@@ -81,12 +92,12 @@ fn register_hotkey(hwnd: HWND, key: u32, shift: bool, ctrl: bool, alt: bool, win
         modifiers |= MOD_WIN;
     }
 
-    unsafe { RegisterHotKey(hwnd, HOTKEY_ID, modifiers, key).is_ok() }
+    unsafe { RegisterHotKey(hwnd, id, modifiers, key).is_ok() }
 }
 
-fn unregister_hotkey(hwnd: HWND) {
+fn unregister_hotkey(hwnd: HWND, id: i32) {
     unsafe {
-        let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+        let _ = UnregisterHotKey(hwnd, id);
     }
 }
 
@@ -118,26 +129,45 @@ impl HotkeyManager {
             None => return,
         };
 
-        let mut registered = false;
+        let mut registered_ids = Vec::new();
+        if register_hotkey(
+            hwnd,
+            HOTKEY_ID_INCREASE,
+            VK_PRIOR.0 as u32,
+            true,
+            true,
+            false,
+            false,
+        ) {
+            registered_ids.push(HOTKEY_ID_INCREASE);
+        }
+        if register_hotkey(
+            hwnd,
+            HOTKEY_ID_DECREASE,
+            VK_NEXT.0 as u32,
+            true,
+            true,
+            false,
+            false,
+        ) {
+            registered_ids.push(HOTKEY_ID_DECREASE);
+        }
 
         loop {
             while let Ok(cmd) = cmd_rx.try_recv() {
                 match cmd {
-                    HotkeyCommand::Register { key, shift, ctrl, alt, win } => {
-                        if registered {
-                            unregister_hotkey(hwnd);
+                    HotkeyCommand::Register { id, key, shift, ctrl, alt, win } => {
+                        if registered_ids.contains(&id) {
+                            unregister_hotkey(hwnd, id);
+                            registered_ids.retain(|&existing| existing != id);
                         }
-                        registered = register_hotkey(hwnd, key, shift, ctrl, alt, win);
-                    }
-                    HotkeyCommand::Unregister => {
-                        if registered {
-                            unregister_hotkey(hwnd);
-                            registered = false;
+                        if register_hotkey(hwnd, id, key, shift, ctrl, alt, win) {
+                            registered_ids.push(id);
                         }
                     }
                     HotkeyCommand::Shutdown => {
-                        if registered {
-                            unregister_hotkey(hwnd);
+                        for id in registered_ids.drain(..) {
+                            unregister_hotkey(hwnd, id);
                         }
                         unsafe {
                             let _ = DestroyWindow(hwnd);
@@ -152,7 +182,9 @@ impl HotkeyManager {
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE).as_bool() {
                     if msg.message == WM_HOTKEY {
-                        let _ = event_tx.send(HotkeyEvent::Pressed);
+                        if let Some(event) = Self::map_hotkey_id(msg.wParam.0 as i32) {
+                            let _ = event_tx.send(event);
+                        }
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
@@ -163,13 +195,24 @@ impl HotkeyManager {
         }
     }
 
-    pub fn register(&self, key: u32, shift: bool, ctrl: bool, alt: bool, win: bool) {
-        let _ = self.cmd_tx.send(HotkeyCommand::Register { key, shift, ctrl, alt, win });
+    fn map_hotkey_id(id: i32) -> Option<HotkeyEvent> {
+        match id {
+            HOTKEY_ID_TOGGLE => Some(HotkeyEvent::Pressed),
+            HOTKEY_ID_INCREASE => Some(HotkeyEvent::DecreaseTransparency),
+            HOTKEY_ID_DECREASE => Some(HotkeyEvent::IncreaseTransparency),
+            _ => None,
+        }
     }
 
-    #[allow(dead_code)]
-    pub fn unregister(&self) {
-        let _ = self.cmd_tx.send(HotkeyCommand::Unregister);
+    pub fn register(&self, key: u32, shift: bool, ctrl: bool, alt: bool, win: bool) {
+        let _ = self.cmd_tx.send(HotkeyCommand::Register {
+            id: HOTKEY_ID_TOGGLE,
+            key,
+            shift,
+            ctrl,
+            alt,
+            win,
+        });
     }
 
     pub fn try_recv(&self) -> Option<HotkeyEvent> {
@@ -240,6 +283,8 @@ pub fn key_name_to_vk(name: &str) -> Option<u32> {
         "F10" => Some(0x79),
         "F11" => Some(0x7A),
         "F12" => Some(0x7B),
+        "PAGEUP" | "PRIOR" => Some(VK_PRIOR.0 as u32),
+        "PAGEDOWN" | "NEXT" => Some(VK_NEXT.0 as u32),
         _ => None,
     }
 }

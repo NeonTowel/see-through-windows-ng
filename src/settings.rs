@@ -1,5 +1,5 @@
-use winreg::enums::*;
 use winreg::RegKey;
+use winreg::enums::*;
 
 const REG_PATH: &str = r"Software\MOBZystems\MOBZXRay";
 
@@ -14,6 +14,7 @@ pub struct Settings {
     pub hotkey_alt: bool,
     pub hotkey_win: bool,
     pub auto_apply_on_startup: bool,
+    pub adjust_transparency_enabled: bool,
 }
 
 impl Default for Settings {
@@ -28,6 +29,7 @@ impl Default for Settings {
             hotkey_alt: false,
             hotkey_win: false,
             auto_apply_on_startup: false,
+            adjust_transparency_enabled: true,
         }
     }
 }
@@ -57,6 +59,7 @@ impl Settings {
         let hotkey_alt = Self::read_bool(&key, "Alt", false);
         let hotkey_win = Self::read_bool(&key, "Windows", false);
         let auto_apply_on_startup = Self::read_bool(&key, "AutoApplyOnStartup", false);
+        let adjust_transparency_enabled = Self::read_bool(&key, "AdjustTransparencyEnabled", true);
 
         Self {
             transparency,
@@ -68,6 +71,7 @@ impl Settings {
             hotkey_alt,
             hotkey_win,
             auto_apply_on_startup,
+            adjust_transparency_enabled,
         }
     }
 
@@ -82,7 +86,14 @@ impl Settings {
             let _ = key.set_value("Control", &Self::bool_to_string(self.hotkey_ctrl));
             let _ = key.set_value("Alt", &Self::bool_to_string(self.hotkey_alt));
             let _ = key.set_value("Windows", &Self::bool_to_string(self.hotkey_win));
-            let _ = key.set_value("AutoApplyOnStartup", &Self::bool_to_string(self.auto_apply_on_startup));
+            let _ = key.set_value(
+                "AutoApplyOnStartup",
+                &Self::bool_to_string(self.auto_apply_on_startup),
+            );
+            let _ = key.set_value(
+                "AdjustTransparencyEnabled",
+                &Self::bool_to_string(self.adjust_transparency_enabled),
+            );
         }
     }
 
