@@ -1,16 +1,16 @@
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT,
-    MOD_WIN, VK_NEXT, VK_PRIOR,
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
+    VK_NEXT, VK_PRIOR,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
-    RegisterClassW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, HWND_MESSAGE, MSG,
-    PM_REMOVE, WM_HOTKEY, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, TranslateMessage,
+    WM_HOTKEY, WNDCLASSW, WS_OVERLAPPEDWINDOW,
 };
 use windows::core::w;
 
@@ -77,7 +77,15 @@ fn create_message_window() -> Option<HWND> {
     }
 }
 
-fn register_hotkey(hwnd: HWND, id: i32, key: u32, shift: bool, ctrl: bool, alt: bool, win: bool) -> bool {
+fn register_hotkey(
+    hwnd: HWND,
+    id: i32,
+    key: u32,
+    shift: bool,
+    ctrl: bool,
+    alt: bool,
+    win: bool,
+) -> bool {
     let mut modifiers = HOT_KEY_MODIFIERS(0);
     if shift {
         modifiers |= MOD_SHIFT;
@@ -156,7 +164,14 @@ impl HotkeyManager {
         loop {
             while let Ok(cmd) = cmd_rx.try_recv() {
                 match cmd {
-                    HotkeyCommand::Register { id, key, shift, ctrl, alt, win } => {
+                    HotkeyCommand::Register {
+                        id,
+                        key,
+                        shift,
+                        ctrl,
+                        alt,
+                        win,
+                    } => {
                         if registered_ids.contains(&id) {
                             unregister_hotkey(hwnd, id);
                             registered_ids.retain(|&existing| existing != id);

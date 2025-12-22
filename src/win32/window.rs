@@ -1,14 +1,13 @@
 use std::collections::HashMap;
 use std::mem;
-use std::sync::mpsc::{channel, Sender};
 use std::sync::Mutex;
+use std::sync::mpsc::{Sender, channel};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
-use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetAncestor, GetClassNameW, GetDesktopWindow, GetForegroundWindow,
-    GetShellWindow, GetWindow, GetWindowLongW, GetWindowTextW, IsIconic, IsWindowVisible,
-    SetWindowLongW, SetWindowPos, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, HWND_NOTOPMOST,
-    HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE,
+    EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetDesktopWindow,
+    GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongW, GetWindowTextW, HWND_NOTOPMOST,
+    HWND_TOPMOST, IsIconic, IsWindowVisible, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongW, SetWindowPos,
 };
 
 const WS_EX_LAYERED: i32 = 0x80000;
@@ -26,8 +25,7 @@ const EXCLUDED_CLASS_NAMES: &[&str] = &[
     "XamlExplorerHostIslandWindow",
 ];
 const CORE_WINDOW_CLASS: &str = "Windows.UI.Core.CoreWindow";
-const CORE_WINDOW_EXCLUDE_PATTERNS: &[&str] =
-    &["start", "action center", "notification", "search"];
+const CORE_WINDOW_EXCLUDE_PATTERNS: &[&str] = &["start", "action center", "notification", "search"];
 
 const EVENT_OBJECT_SHOW: u32 = 3;
 const WINEVENT_OUTOFCONTEXT: u32 = 0;
@@ -258,7 +256,11 @@ impl WindowApi {
     }
 
     pub fn set_topmost(hwnd: HWND, topmost: bool) {
-        let insert_after = if topmost { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let insert_after = if topmost {
+            HWND_TOPMOST
+        } else {
+            HWND_NOTOPMOST
+        };
         unsafe {
             let _ = SetWindowPos(hwnd, insert_after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         }
@@ -365,13 +367,8 @@ impl WindowFilter {
         let mut cloaked: u32 = 0;
         let size = mem::size_of::<u32>() as u32;
         unsafe {
-            DwmGetWindowAttribute(
-                hwnd,
-                DWMWA_CLOAKED,
-                &mut cloaked as *mut _ as *mut _,
-                size,
-            )
-            .is_ok()
+            DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, size)
+                .is_ok()
                 && cloaked != 0
         }
     }

@@ -19,11 +19,13 @@ tasks:
   build:
     desc: Build debug binary
     cmds:
+      - cargo run --bin versioning -- build
       - cargo build
 
   release:
     desc: Build an optimized binary
     cmds:
+      - cargo run --bin versioning -- release
       - cargo build --release
 
   run:

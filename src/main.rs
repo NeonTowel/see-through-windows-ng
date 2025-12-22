@@ -27,6 +27,7 @@ slint::slint! {
         in-out property <bool> adjust-transparency-checked: true;
         in-out property <string> hotkey-text: "Shift+Ctrl+Z";
         in-out property <int> tracked-windows: 0;
+        in-out property <string> version-text: "";
 
         Rectangle {
             width: parent.width;
@@ -239,6 +240,12 @@ slint::slint! {
                         color: #5c6370;
                     }
                 }
+                Text {
+                    text: version-text;
+                    font-size: 10px;
+                    color: #5c6370;
+                    horizontal-alignment: center;
+                }
             }
         }
     }
@@ -256,6 +263,7 @@ fn main() {
 
 #[cfg(target_os = "windows")]
 mod windows_app {
+    const APP_VERSION: &str = env!("SEE_THROUGH_WINDOWS_VERSION");
     use super::AppWindow;
     use crate::settings::Settings;
     use crate::win32::hotkey::{HotkeyEvent, HotkeyManager, key_name_to_vk};
@@ -309,6 +317,7 @@ mod windows_app {
 
         let ui = AppWindow::new()?;
         sync_ui_from_settings(&ui, &settings.borrow());
+        ui.set_version_text(SharedString::from(format!("Version {}", version())));
 
         let vis_controller = Arc::new(VisibilityController::new(ui.as_weak()));
         setup_close_handler(&ui, vis_controller.clone());
@@ -338,8 +347,9 @@ mod windows_app {
 
         let menu = build_tray_menu();
         let icon = build_icon()?;
+        let tooltip = format!("See-Through Windows NG v{}", version());
         let _tray: TrayIcon = TrayIconBuilder::new()
-            .with_tooltip("See-Through Windows NG")
+            .with_tooltip(&tooltip)
             .with_icon(icon)
             .with_menu(Box::new(menu))
             .build()?;
@@ -640,5 +650,9 @@ mod windows_app {
                 None
             })
             .flatten()
+    }
+
+    fn version() -> &'static str {
+        APP_VERSION
     }
 }
