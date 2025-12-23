@@ -17,9 +17,14 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Rust
-        uses: actions/setup-rust@v1
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ">=1.22"
 
       - name: Install go-task
         shell: pwsh
@@ -31,20 +36,16 @@ jobs:
           $bin = Join-Path (go env GOPATH) 'bin'
           Add-Content -Path $env:GITHUB_PATH -Value $bin
 
-      - name: Capture Cargo home
-        id: cargo-home
-        shell: pwsh
-        run: |
-          echo "cargo_home=$env:CARGO_HOME" >> $env:GITHUB_OUTPUT
-
-      - name: Cache Cargo artifacts
+      - name: Set Cargo home and cache
         uses: actions/cache@v4
         with:
           path: |
-            ${{ steps.cargo-home.outputs.cargo_home }}\registry
-            ${{ steps.cargo-home.outputs.cargo_home }}\git
+            ~/.cargo/registry
+            ~/.cargo/git
             target
           key: release-build-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        env:
+          CARGO_HOME: ~/.cargo
 
       - name: Task check
         shell: pwsh
@@ -79,21 +80,11 @@ jobs:
           echo "artifact-path=$zip" >> $env:GITHUB_OUTPUT
 
       - name: Create release
-        id: create_release
-        uses: actions/create-release@v1
+        uses: softprops/action-gh-release@v1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: ${{ github.ref_name }}
-          release_name: See-Through Windows NG ${{ steps.version.outputs.version }}
+          name: See-Through Windows NG ${{ steps.version.outputs.version }}
           body: Automated release for version ${{ steps.version.outputs.version }}.
           generate_release_notes: true
-          make_latest: true
-
-      - name: Upload artifact
-        uses: actions/upload-release-asset@v1
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ${{ steps.package.outputs.artifact-path }}
-          asset_name: see-through-windows-ng-${{ steps.version.outputs.version }}.zip
-          asset_content_type: application/zip
+          files: ${{ steps.package.outputs.artifact-path }}
