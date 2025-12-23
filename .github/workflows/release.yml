@@ -1,0 +1,99 @@
+name: Release Build
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Rust
+        uses: actions/setup-rust@v1
+        with:
+          toolchain: stable
+
+      - name: Install go-task
+        shell: pwsh
+        run: go install github.com/go-task/task/v3/cmd/task@latest
+
+      - name: Add go-task to PATH
+        shell: pwsh
+        run: |
+          $bin = Join-Path (go env GOPATH) 'bin'
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+
+      - name: Capture Cargo home
+        id: cargo-home
+        shell: pwsh
+        run: |
+          echo "cargo_home=$env:CARGO_HOME" >> $env:GITHUB_OUTPUT
+
+      - name: Cache Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ steps.cargo-home.outputs.cargo_home }}\registry
+            ${{ steps.cargo-home.outputs.cargo_home }}\git
+            target
+          key: release-build-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Task check
+        shell: pwsh
+        run: task check
+
+      - name: Task clippy
+        shell: pwsh
+        run: task clippy
+
+      - name: Validate release tag
+        id: version
+        shell: pwsh
+        run: |
+          $cargoVersion = (Select-String -Path Cargo.toml -Pattern 'version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $tag = $env:GITHUB_REF -replace '^refs/tags/v', ''
+          if ($tag -ne $cargoVersion) {
+            throw "Git tag '$tag' does not match Cargo.toml version '$cargoVersion'."
+          }
+          echo "version=$cargoVersion" >> $env:GITHUB_OUTPUT
+
+      - name: Release build
+        shell: pwsh
+        run: cargo build --release
+
+      - name: Package artifact
+        id: package
+        shell: pwsh
+        run: |
+          $zip = "see-through-windows-ng-${{ steps.version.outputs.version }}.zip"
+          Remove-Item $zip -ErrorAction Ignore
+          Compress-Archive -Path target\release\see-through-windows-ng.exe, CHANGELOG.md -DestinationPath $zip
+          echo "artifact-path=$zip" >> $env:GITHUB_OUTPUT
+
+      - name: Create release
+        id: create_release
+        uses: actions/create-release@v1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ github.ref_name }}
+          release_name: See-Through Windows NG ${{ steps.version.outputs.version }}
+          body: Automated release for version ${{ steps.version.outputs.version }}.
+          generate_release_notes: true
+          make_latest: true
+
+      - name: Upload artifact
+        uses: actions/upload-release-asset@v1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          upload_url: ${{ steps.create_release.outputs.upload_url }}
+          asset_path: ${{ steps.package.outputs.artifact-path }}
+          asset_name: see-through-windows-ng-${{ steps.version.outputs.version }}.zip
+          asset_content_type: application/zip

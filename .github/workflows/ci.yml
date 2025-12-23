@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - devel
+      - main
+
+jobs:
+  ci:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Rust
+        uses: actions/setup-rust@v1
+        with:
+          toolchain: stable
+
+      - name: Install go-task
+        shell: pwsh
+        run: go install github.com/go-task/task/v3/cmd/task@latest
+
+      - name: Add go-task to PATH
+        shell: pwsh
+        run: |
+          $bin = Join-Path (go env GOPATH) 'bin'
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+
+      - name: Task fmt --check
+        shell: pwsh
+        run: task fmt -- --check
+
+      - name: Task check
+        shell: pwsh
+        run: task check
+
+      - name: Task clippy
+        shell: pwsh
+        run: task clippy
