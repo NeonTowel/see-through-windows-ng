@@ -196,10 +196,10 @@ impl HotkeyManager {
             unsafe {
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message == WM_HOTKEY {
-                        if let Some(event) = Self::map_hotkey_id(msg.wParam.0 as i32) {
-                            let _ = event_tx.send(event);
-                        }
+                    if msg.message == WM_HOTKEY
+                        && let Some(event) = Self::map_hotkey_id(msg.wParam.0 as i32)
+                    {
+                        let _ = event_tx.send(event);
                     }
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);

@@ -32,19 +32,19 @@ const WINEVENT_OUTOFCONTEXT: u32 = 0;
 
 #[repr(transparent)]
 #[derive(Clone, Copy)]
-pub struct HWINEVENTHOOK(*mut std::ffi::c_void);
+pub struct Hwineventhook(*mut std::ffi::c_void);
 
-unsafe impl Send for HWINEVENTHOOK {}
-unsafe impl Sync for HWINEVENTHOOK {}
+unsafe impl Send for Hwineventhook {}
+unsafe impl Sync for Hwineventhook {}
 
-impl HWINEVENTHOOK {
+impl Hwineventhook {
     pub fn is_invalid(&self) -> bool {
         self.0.is_null()
     }
 }
 
 pub type WindowShowEventCallback = unsafe extern "system" fn(
-    hook: HWINEVENTHOOK,
+    hook: Hwineventhook,
     event: u32,
     hwnd: HWND,
     id_object: i32,
@@ -54,7 +54,7 @@ pub type WindowShowEventCallback = unsafe extern "system" fn(
 );
 
 pub struct WindowEventHook {
-    handle: Option<HWINEVENTHOOK>,
+    handle: Option<Hwineventhook>,
     sender: Option<Sender<isize>>,
 }
 
@@ -125,7 +125,7 @@ impl Drop for WindowEventHook {
 }
 
 unsafe extern "system" fn window_show_event_callback(
-    _hook: HWINEVENTHOOK,
+    _hook: Hwineventhook,
     event: u32,
     hwnd: HWND,
     _id_object: i32,
@@ -133,16 +133,16 @@ unsafe extern "system" fn window_show_event_callback(
     _id_event_thread: u32,
     _dwms_event_time: u32,
 ) {
-    if event == EVENT_OBJECT_SHOW {
-        if let Ok(guard) = HOOK_SENDER.lock() {
-            if let Some(sender) = guard.as_ref() {
-                let _ = sender.send(hwnd.0 as isize);
-            }
-        }
+    if event == EVENT_OBJECT_SHOW
+        && let Ok(guard) = HOOK_SENDER.lock()
+        && let Some(sender) = guard.as_ref()
+    {
+        let _ = sender.send(hwnd.0 as isize);
     }
 }
 
 #[link(name = "user32")]
+#[allow(improper_ctypes)]
 unsafe extern "system" {
     fn SetLayeredWindowAttributes(hwnd: HWND, crkey: u32, balpha: u8, dwflags: u32) -> i32;
     fn GetLayeredWindowAttributes(
@@ -159,8 +159,8 @@ unsafe extern "system" {
         id_process: u32,
         id_thread: u32,
         dw_flags: u32,
-    ) -> HWINEVENTHOOK;
-    fn UnhookWinEvent(h_win_event_hook: HWINEVENTHOOK) -> i32;
+    ) -> Hwineventhook;
+    fn UnhookWinEvent(h_win_event_hook: Hwineventhook) -> i32;
 }
 
 pub struct WindowInfo {
@@ -390,10 +390,10 @@ impl WindowFilter {
 
 unsafe extern "system" fn enum_windows_callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let windows_ptr = lparam.0 as *mut Vec<HWND>;
-    if let Some(windows) = unsafe { windows_ptr.as_mut() } {
-        if WindowFilter::is_valid_target(hwnd) {
-            windows.push(hwnd);
-        }
+    if let Some(windows) = unsafe { windows_ptr.as_mut() }
+        && WindowFilter::is_valid_target(hwnd)
+    {
+        windows.push(hwnd);
     }
     BOOL(1)
 }
@@ -488,7 +488,7 @@ impl TransparencyController {
             self.apply_transparency(hwnd)?;
             self.default_alpha
         };
-        let new_alpha = ((current_alpha as i16) + delta).max(10).min(250) as u8;
+        let new_alpha = ((current_alpha as i16) + delta).clamp(10, 250) as u8;
         if WindowApi::set_layered_alpha(hwnd, new_alpha) {
             if let Some(info) = self.tracker.get_mut(hwnd) {
                 info.current_alpha = new_alpha;

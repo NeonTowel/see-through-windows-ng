@@ -324,7 +324,7 @@ mod windows_app {
         setup_winit_filter(&ui, vis_controller.clone());
 
         let (window_hook, window_show_receiver) = WindowEventHook::new();
-        let window_hook = Arc::new(RefCell::new(window_hook));
+        let window_hook = Rc::new(RefCell::new(window_hook));
         let window_show_receiver = Rc::new(RefCell::new(window_show_receiver));
 
         setup_ui_callbacks(
@@ -375,7 +375,6 @@ mod windows_app {
             let ui_weak = ui.as_weak();
             let window_show_receiver = window_show_receiver.clone();
             let settings = settings.clone();
-            let own_hwnd = own_hwnd;
             timer.start(
                 slint::TimerMode::Repeated,
                 Duration::from_millis(16),
@@ -463,7 +462,7 @@ mod windows_app {
         ui: &AppWindow,
         settings: Rc<RefCell<Settings>>,
         transparency: Rc<RefCell<TransparencyController>>,
-        window_hook: Arc<RefCell<WindowEventHook>>,
+        window_hook: Rc<RefCell<WindowEventHook>>,
         _window_show_receiver: Rc<RefCell<Receiver<isize>>>,
     ) {
         let s = settings.clone();
@@ -642,10 +641,10 @@ mod windows_app {
     fn get_own_hwnd(ui: &AppWindow) -> Option<HWND> {
         ui.window()
             .with_winit_window(|w| {
-                if let Ok(handle) = w.window_handle() {
-                    if let RawWindowHandle::Win32(h) = handle.as_raw() {
-                        return Some(HWND(h.hwnd.get() as *mut _));
-                    }
+                if let Ok(handle) = w.window_handle()
+                    && let RawWindowHandle::Win32(h) = handle.as_raw()
+                {
+                    return Some(HWND(h.hwnd.get() as *mut _));
                 }
                 None
             })
