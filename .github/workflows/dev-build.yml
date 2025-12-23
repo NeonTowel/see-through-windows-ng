@@ -17,9 +17,14 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Rust
-        uses: actions/setup-rust@v1
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ">=1.22"
 
       - name: Install go-task
         shell: pwsh
@@ -31,20 +36,16 @@ jobs:
           $bin = Join-Path (go env GOPATH) 'bin'
           Add-Content -Path $env:GITHUB_PATH -Value $bin
 
-      - name: Capture Cargo home
-        id: cargo-home
-        shell: pwsh
-        run: |
-          echo "cargo_home=$env:CARGO_HOME" >> $env:GITHUB_OUTPUT
-
-      - name: Cache Cargo artifacts
+      - name: Set Cargo home and cache
         uses: actions/cache@v4
         with:
           path: |
-            ${{ steps.cargo-home.outputs.cargo_home }}\registry
-            ${{ steps.cargo-home.outputs.cargo_home }}\git
+            ~/.cargo/registry
+            ~/.cargo/git
             target
           key: dev-build-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        env:
+          CARGO_HOME: ~/.cargo
 
       - name: Task fmt --check
         shell: pwsh
@@ -71,8 +72,9 @@ jobs:
         shell: pwsh
         run: |
           $base = (Select-String -Path Cargo.toml -Pattern 'version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          $build = (Get-Content .buildnumber).Trim()
-          $version = "$base-dev.$build"
+          $commit = "${{ github.sha }}".Substring(0, 7)
+          $build = "${{ github.run_number }}"
+          $version = "$base-dev.$build+$commit"
           echo "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Package artifact
@@ -84,23 +86,16 @@ jobs:
           Compress-Archive -Path target\release\see-through-windows-ng.exe, README-DEV.md -DestinationPath $zip
           echo "artifact-path=$zip" >> $env:GITHUB_OUTPUT
 
-      - name: Create draft release
-        id: create_release
-        uses: actions/create-release@v1
+      - name: Create dev release
+        uses: softprops/action-gh-release@v1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           tag_name: dev-${{ steps.version.outputs.version }}
-          release_name: Dev build ${{ steps.version.outputs.version }}
-          body: Auto-generated dev build for ${{ steps.version.outputs.version }}.
+          name: Dev build ${{ steps.version.outputs.version }}
+          body: |
+            Auto-generated dev build for ${{ steps.version.outputs.version }}.
+            Built from commit: ${{ github.sha }}
+            Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           draft: true
           prerelease: true
-          generate_release_notes: true
-
-      - name: Upload artifact
-        uses: actions/upload-release-asset@v1
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          upload_url: ${{ steps.create_release.outputs.upload_url }}
-          asset_path: ${{ steps.package.outputs.artifact-path }}
-          asset_name: see-through-windows-ng-${{ steps.version.outputs.version }}.zip
-          asset_content_type: application/zip
+          files: ${{ steps.package.outputs.artifact-path }}
