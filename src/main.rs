@@ -272,6 +272,7 @@ mod windows_app {
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
     use slint::{CloseRequestResponse, ComponentHandle, SharedString};
     use std::cell::RefCell;
+    use std::collections::HashSet;
     use std::error::Error;
     use std::rc::Rc;
     use std::sync::mpsc::Receiver;
@@ -284,6 +285,7 @@ mod windows_app {
     use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND};
     use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
     use windows::core::w;
     use winit::event::WindowEvent;
 
@@ -368,13 +370,16 @@ mod windows_app {
         }));
 
         let own_hwnd = get_own_hwnd(&ui);
+        let auto_applied_windows: Rc<RefCell<HashSet<(u32, isize)>>> = Rc::new(RefCell::new(HashSet::new()));
         let timer = slint::Timer::default();
+        let scan_timer = slint::Timer::default();
         {
             let hotkey_manager = hotkey_manager.clone();
             let transparency = transparency.clone();
             let ui_weak = ui.as_weak();
             let window_show_receiver = window_show_receiver.clone();
             let settings = settings.clone();
+            let auto_applied_windows = auto_applied_windows.clone();
             timer.start(
                 slint::TimerMode::Repeated,
                 Duration::from_millis(16),
@@ -410,10 +415,54 @@ mod windows_app {
                         while let Ok(hwnd_isize) = receiver.try_recv() {
                             let hwnd = HWND(hwnd_isize as *mut _);
                             if Some(hwnd) != own_hwnd && WindowFilter::is_valid_target(hwnd) {
-                                let mut t = transparency.borrow_mut();
-                                let _ = t.apply_transparency(hwnd);
-                                if let Some(ui) = ui_weak.upgrade() {
-                                    ui.set_tracked_windows(t.tracked_count() as i32);
+                                let mut pid = 0u32;
+                                unsafe {
+                                    let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                                }
+                                let mut auto_applied = auto_applied_windows.borrow_mut();
+                                if !auto_applied.contains(&(pid, hwnd_isize)) {
+                                    auto_applied.insert((pid, hwnd_isize));
+                                    drop(auto_applied);
+                                    let mut t = transparency.borrow_mut();
+                                    let _ = t.apply_transparency(hwnd);
+                                    if let Some(ui) = ui_weak.upgrade() {
+                                        ui.set_tracked_windows(t.tracked_count() as i32);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+            );
+        }
+
+        {
+            let transparency = transparency.clone();
+            let ui_weak = ui.as_weak();
+            let settings = settings.clone();
+            let auto_applied_windows = auto_applied_windows.clone();
+            scan_timer.start(
+                slint::TimerMode::Repeated,
+                Duration::from_millis(250),
+                move || {
+                    if settings.borrow().auto_apply_on_startup {
+                        let visible_windows = WindowFilter::enumerate_visible_windows();
+                        for hwnd in visible_windows {
+                            if Some(hwnd) != own_hwnd {
+                                let hwnd_isize = hwnd.0 as isize;
+                                let mut pid = 0u32;
+                                unsafe {
+                                    let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                                }
+                                let mut auto_applied = auto_applied_windows.borrow_mut();
+                                if !auto_applied.contains(&(pid, hwnd_isize)) {
+                                    auto_applied.insert((pid, hwnd_isize));
+                                    drop(auto_applied);
+                                    let mut t = transparency.borrow_mut();
+                                    let _ = t.apply_transparency(hwnd);
+                                    if let Some(ui) = ui_weak.upgrade() {
+                                        ui.set_tracked_windows(t.tracked_count() as i32);
+                                    }
                                 }
                             }
                         }
