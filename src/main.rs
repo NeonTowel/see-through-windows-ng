@@ -275,7 +275,6 @@ mod windows_app {
     use std::collections::HashSet;
     use std::error::Error;
     use std::rc::Rc;
-    use std::sync::mpsc::Receiver;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -302,6 +301,7 @@ mod windows_app {
             settings.borrow().transparency,
             settings.borrow().click_through,
             settings.borrow().topmost,
+            settings.borrow().auto_apply_on_startup,
         )));
         let hotkey_manager = Rc::new(RefCell::new(HotkeyManager::new()));
 
@@ -329,23 +329,18 @@ mod windows_app {
         let window_hook = Rc::new(RefCell::new(window_hook));
         let window_show_receiver = Rc::new(RefCell::new(window_show_receiver));
 
+        let auto_applied_windows: Rc<RefCell<HashSet<(u32, isize)>>> = Rc::new(RefCell::new(HashSet::new()));
         setup_ui_callbacks(
             &ui,
             settings.clone(),
             transparency.clone(),
-            window_hook.clone(),
-            window_show_receiver.clone(),
+            auto_applied_windows.clone(),
         );
 
         let own_hwnd = get_own_hwnd(&ui);
-        let auto_apply_startup = { settings.borrow().auto_apply_on_startup };
-        if auto_apply_startup {
-            {
-                transparency.borrow_mut().apply_to_all_visible(own_hwnd);
-            }
-            ui.set_tracked_windows(transparency.borrow().tracked_count() as i32);
-            let _ = window_hook.borrow_mut().install();
-        }
+        transparency.borrow_mut().apply_to_all_visible(own_hwnd);
+        ui.set_tracked_windows(transparency.borrow().tracked_count() as i32);
+        let _ = window_hook.borrow_mut().install();
 
         let menu = build_tray_menu();
         let icon = build_icon()?;
@@ -370,7 +365,6 @@ mod windows_app {
         }));
 
         let own_hwnd = get_own_hwnd(&ui);
-        let auto_applied_windows: Rc<RefCell<HashSet<(u32, isize)>>> = Rc::new(RefCell::new(HashSet::new()));
         let timer = slint::Timer::default();
         let scan_timer = slint::Timer::default();
         {
@@ -410,24 +404,22 @@ mod windows_app {
                         }
                     }
 
-                    if settings.borrow().auto_apply_on_startup {
-                        let receiver = window_show_receiver.borrow_mut();
-                        while let Ok(hwnd_isize) = receiver.try_recv() {
-                            let hwnd = HWND(hwnd_isize as *mut _);
-                            if Some(hwnd) != own_hwnd && WindowFilter::is_valid_target(hwnd) {
-                                let mut pid = 0u32;
-                                unsafe {
-                                    let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                                }
-                                let mut auto_applied = auto_applied_windows.borrow_mut();
-                                if !auto_applied.contains(&(pid, hwnd_isize)) {
-                                    auto_applied.insert((pid, hwnd_isize));
-                                    drop(auto_applied);
-                                    let mut t = transparency.borrow_mut();
-                                    let _ = t.apply_transparency(hwnd);
-                                    if let Some(ui) = ui_weak.upgrade() {
-                                        ui.set_tracked_windows(t.tracked_count() as i32);
-                                    }
+                    let receiver = window_show_receiver.borrow_mut();
+                    while let Ok(hwnd_isize) = receiver.try_recv() {
+                        let hwnd = HWND(hwnd_isize as *mut _);
+                        if Some(hwnd) != own_hwnd && WindowFilter::is_valid_target(hwnd) {
+                            let mut pid = 0u32;
+                            unsafe {
+                                let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                            }
+                            let mut auto_applied = auto_applied_windows.borrow_mut();
+                            if !auto_applied.contains(&(pid, hwnd_isize)) {
+                                auto_applied.insert((pid, hwnd_isize));
+                                drop(auto_applied);
+                                let mut t = transparency.borrow_mut();
+                                let _ = t.apply_automatic(hwnd);
+                                if let Some(ui) = ui_weak.upgrade() {
+                                    ui.set_tracked_windows(t.tracked_count() as i32);
                                 }
                             }
                         }
@@ -439,30 +431,27 @@ mod windows_app {
         {
             let transparency = transparency.clone();
             let ui_weak = ui.as_weak();
-            let settings = settings.clone();
             let auto_applied_windows = auto_applied_windows.clone();
             scan_timer.start(
                 slint::TimerMode::Repeated,
                 Duration::from_millis(250),
                 move || {
-                    if settings.borrow().auto_apply_on_startup {
-                        let visible_windows = WindowFilter::enumerate_visible_windows();
-                        for hwnd in visible_windows {
-                            if Some(hwnd) != own_hwnd {
-                                let hwnd_isize = hwnd.0 as isize;
-                                let mut pid = 0u32;
-                                unsafe {
-                                    let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
-                                }
-                                let mut auto_applied = auto_applied_windows.borrow_mut();
-                                if !auto_applied.contains(&(pid, hwnd_isize)) {
-                                    auto_applied.insert((pid, hwnd_isize));
-                                    drop(auto_applied);
-                                    let mut t = transparency.borrow_mut();
-                                    let _ = t.apply_transparency(hwnd);
-                                    if let Some(ui) = ui_weak.upgrade() {
-                                        ui.set_tracked_windows(t.tracked_count() as i32);
-                                    }
+                    let visible_windows = WindowFilter::enumerate_visible_windows();
+                    for hwnd in visible_windows {
+                        if Some(hwnd) != own_hwnd {
+                            let hwnd_isize = hwnd.0 as isize;
+                            let mut pid = 0u32;
+                            unsafe {
+                                let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                            }
+                            let mut auto_applied = auto_applied_windows.borrow_mut();
+                            if !auto_applied.contains(&(pid, hwnd_isize)) {
+                                auto_applied.insert((pid, hwnd_isize));
+                                drop(auto_applied);
+                                let mut t = transparency.borrow_mut();
+                                let _ = t.apply_automatic(hwnd);
+                                if let Some(ui) = ui_weak.upgrade() {
+                                    ui.set_tracked_windows(t.tracked_count() as i32);
                                 }
                             }
                         }
@@ -511,8 +500,7 @@ mod windows_app {
         ui: &AppWindow,
         settings: Rc<RefCell<Settings>>,
         transparency: Rc<RefCell<TransparencyController>>,
-        window_hook: Rc<RefCell<WindowEventHook>>,
-        _window_show_receiver: Rc<RefCell<Receiver<isize>>>,
+        auto_applied_windows: Rc<RefCell<HashSet<(u32, isize)>>>,
     ) {
         let s = settings.clone();
         let t = transparency.clone();
@@ -536,15 +524,11 @@ mod windows_app {
         });
 
         let s = settings.clone();
-        let hook = window_hook.clone();
+        let t = transparency.clone();
         ui.on_auto_apply_changed(move |checked| {
             s.borrow_mut().auto_apply_on_startup = checked;
-            let mut h = hook.borrow_mut();
-            if checked && !h.is_installed() {
-                let _ = h.install();
-            } else if !checked && h.is_installed() {
-                h.uninstall();
-            }
+            t.borrow_mut().auto_apply = checked;
+            auto_applied_windows.borrow_mut().clear();
         });
 
         let s = settings.clone();

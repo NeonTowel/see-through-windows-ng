@@ -1,14 +1,20 @@
+use crate::settings::{load_app_overrides, remove_app_override, save_app_override};
 use std::collections::HashMap;
 use std::mem;
 use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM};
+use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::System::Threading::{
+    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetDesktopWindow,
-    GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongW, GetWindowTextW, HWND_NOTOPMOST,
-    HWND_TOPMOST, IsIconic, IsWindowVisible, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongW, SetWindowPos,
+    GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongW, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, SWP_NOMOVE,
+    SWP_NOSIZE, SetWindowLongW, SetWindowPos,
 };
+use windows::core::PWSTR;
 
 const WS_EX_LAYERED: i32 = 0x80000;
 const WS_EX_TRANSPARENT: i32 = 0x20;
@@ -111,10 +117,6 @@ impl WindowEventHook {
             self.handle = None;
             *HOOK_SENDER.lock().unwrap() = None;
         }
-    }
-
-    pub fn is_installed(&self) -> bool {
-        self.handle.is_some()
     }
 }
 
@@ -269,6 +271,29 @@ impl WindowApi {
     pub fn is_valid(hwnd: HWND) -> bool {
         !hwnd.0.is_null()
     }
+
+    pub fn get_exe_name(hwnd: HWND) -> Option<String> {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == 0 {
+            return None;
+        }
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buffer = [0u16; 1024];
+            let mut size = buffer.len() as u32;
+            let queried = QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                PWSTR(buffer.as_mut_ptr()),
+                &mut size,
+            );
+            let _ = CloseHandle(process);
+            queried.ok()?;
+            let path = String::from_utf16_lossy(&buffer[..size as usize]);
+            path.rsplit('\\').next().map(str::to_lowercase)
+        }
+    }
 }
 
 pub struct WindowFilter;
@@ -403,15 +428,43 @@ pub struct TransparencyController {
     pub default_alpha: u8,
     pub click_through: bool,
     pub topmost: bool,
+    pub auto_apply: bool,
+    app_overrides: HashMap<String, u8>,
 }
 
 impl TransparencyController {
-    pub fn new(default_alpha: u8, click_through: bool, topmost: bool) -> Self {
+    pub fn new(default_alpha: u8, click_through: bool, topmost: bool, auto_apply: bool) -> Self {
         Self {
             tracker: WindowTracker::new(),
             default_alpha,
             click_through,
             topmost,
+            auto_apply,
+            app_overrides: load_app_overrides(),
+        }
+    }
+
+    fn persist_app_override(&mut self, hwnd: HWND) {
+        let Some(exe_name) = WindowApi::get_exe_name(hwnd) else {
+            return;
+        };
+        let effective_alpha = self
+            .tracker
+            .get_mut(hwnd)
+            .map_or(OPAQUE, |info| info.current_alpha);
+        let baseline_alpha = if self.auto_apply {
+            self.default_alpha
+        } else {
+            OPAQUE
+        };
+        if effective_alpha == baseline_alpha {
+            if self.app_overrides.remove(&exe_name).is_some() {
+                remove_app_override(&exe_name);
+            }
+        } else if self.app_overrides.insert(exe_name.clone(), effective_alpha)
+            != Some(effective_alpha)
+        {
+            save_app_override(&exe_name, effective_alpha);
         }
     }
 
@@ -440,6 +493,7 @@ impl TransparencyController {
                 WindowApi::set_topmost(hwnd, false);
             }
             self.tracker.remove(hwnd);
+            self.persist_app_override(hwnd);
             return Ok(());
         }
 
@@ -468,6 +522,7 @@ impl TransparencyController {
             WindowApi::set_topmost(hwnd, true);
         }
 
+        self.persist_app_override(hwnd);
         Ok(())
     }
 
@@ -493,6 +548,7 @@ impl TransparencyController {
             if let Some(info) = self.tracker.get_mut(hwnd) {
                 info.current_alpha = new_alpha;
             }
+            self.persist_app_override(hwnd);
             Ok(())
         } else {
             Err("Failed to adjust window transparency".to_string())
@@ -515,14 +571,33 @@ impl TransparencyController {
             if Some(hwnd) == own_hwnd {
                 continue;
             }
-            if self.apply_transparency(hwnd).is_ok() {
+            if self.apply_automatic(hwnd).is_ok() {
                 applied_count += 1;
             }
         }
         applied_count
     }
 
+    pub fn apply_automatic(&mut self, hwnd: HWND) -> Result<(), &'static str> {
+        if !self.auto_apply && self.app_overrides.is_empty() {
+            return Err("Nothing to apply automatically");
+        }
+        let alpha = match WindowApi::get_exe_name(hwnd).and_then(|exe| self.app_overrides.get(&exe)) {
+            Some(&alpha) => alpha,
+            None if self.auto_apply => self.default_alpha,
+            None => return Err("No saved setting for this app"),
+        };
+        if alpha == OPAQUE {
+            return Err("Saved setting keeps this app opaque");
+        }
+        self.apply_with_alpha(hwnd, alpha)
+    }
+
     pub fn apply_transparency(&mut self, hwnd: HWND) -> Result<(), &'static str> {
+        self.apply_with_alpha(hwnd, self.default_alpha)
+    }
+
+    fn apply_with_alpha(&mut self, hwnd: HWND, alpha: u8) -> Result<(), &'static str> {
         if self.tracker.get_mut(hwnd).is_some() {
             return Err("Already transparent");
         }
@@ -539,13 +614,13 @@ impl TransparencyController {
             WindowApi::set_ex_style(hwnd, new_style);
         }
 
-        if !WindowApi::set_layered_alpha(hwnd, self.default_alpha) {
+        if !WindowApi::set_layered_alpha(hwnd, alpha) {
             return Err("Failed to set transparency");
         }
 
         self.tracker.track(hwnd, original_style, original_alpha);
         if let Some(info) = self.tracker.get_mut(hwnd) {
-            info.current_alpha = self.default_alpha;
+            info.current_alpha = alpha;
         }
 
         if self.click_through && self.topmost {

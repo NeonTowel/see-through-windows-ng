@@ -1,7 +1,36 @@
+use std::collections::HashMap;
 use winreg::RegKey;
 use winreg::enums::*;
 
 const REG_PATH: &str = r"Software\MOBZystems\MOBZXRay";
+const APP_OVERRIDES_REG_PATH: &str = r"Software\MOBZystems\MOBZXRay\AppOverrides";
+
+pub fn load_app_overrides() -> HashMap<String, u8> {
+    let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(APP_OVERRIDES_REG_PATH) else {
+        return HashMap::new();
+    };
+    key.enum_values()
+        .filter_map(Result::ok)
+        .filter_map(|(name, _)| {
+            let alpha = key.get_value::<String, _>(&name).ok()?.parse::<u8>().ok()?;
+            Some((name, alpha))
+        })
+        .collect()
+}
+
+pub fn save_app_override(exe_name: &str, alpha: u8) {
+    if let Ok((key, _)) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(APP_OVERRIDES_REG_PATH) {
+        let _ = key.set_value(exe_name, &alpha.to_string());
+    }
+}
+
+pub fn remove_app_override(exe_name: &str) {
+    if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(APP_OVERRIDES_REG_PATH, KEY_SET_VALUE)
+    {
+        let _ = key.delete_value(exe_name);
+    }
+}
 
 #[derive(Clone)]
 pub struct Settings {
