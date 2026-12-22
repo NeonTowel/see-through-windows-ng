@@ -333,11 +333,7 @@ impl WindowFilter {
         }
 
         let style = WindowApi::get_ex_style(hwnd);
-        if (style & WS_EX_TOOLWINDOW) != 0 {
-            return false;
-        }
-
-        true
+        (style & WS_EX_TOOLWINDOW) == 0
     }
 
     pub fn enumerate_visible_windows() -> Vec<HWND> {
